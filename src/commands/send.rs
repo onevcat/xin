@@ -84,21 +84,13 @@ fn resolve_mailbox_id(s: &str, mailboxes: &[jmap_client::mailbox::Mailbox]) -> O
     None
 }
 
-/// Build reply headers (In-Reply-To + References) from the original email.
-///
-/// RFC 8621 exposes `messageId`/`references` as values derived from `header:*:asMessageIds`.
-/// These are *parsed* message-id tokens (typically without surrounding angle brackets).
-///
-/// To avoid RFC 5322 formatting pitfalls, we set reply threading headers using the JMAP parsed
-/// header forms:
-/// - `header:In-Reply-To:asMessageIds` (String[])
-/// - `header:References:asMessageIds` (String[])
-///
-/// This is more portable across servers (including Fastmail) than writing raw header text.
-fn build_reply_headers(
+/// Message ids for a reply: `In-Reply-To` (the original Message-ID) and `References`
+/// (the original References plus its Message-ID, de-duplicated, order preserved).
+/// Tokens are returned without angle brackets.
+fn reply_threading_ids(
     original: &jmap_client::email::Email,
-) -> Result<Vec<(jmap_client::email::Header, jmap_client::email::HeaderValue)>, XinErrorOut> {
-    use jmap_client::email::{Header, HeaderValue};
+) -> Result<(String, Vec<String>), XinErrorOut> {
+    use std::collections::HashSet;
 
     fn normalize_msg_id_token(s: &str) -> String {
         let t = s.trim();
@@ -116,9 +108,6 @@ fn build_reply_headers(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| XinErrorOut::usage("original email missing Message-ID".to_string()))?;
 
-    // References: keep existing refs (if any) and append original msg-id.
-    // De-dup while preserving order.
-    use std::collections::HashSet;
     let mut seen: HashSet<String> = HashSet::new();
     let mut refs_out: Vec<String> = Vec::new();
 
@@ -137,6 +126,27 @@ fn build_reply_headers(
     if seen.insert(orig_msg_id.clone()) {
         refs_out.push(orig_msg_id.clone());
     }
+
+    Ok((orig_msg_id, refs_out))
+}
+
+/// Build reply headers (In-Reply-To + References) from the original email.
+///
+/// RFC 8621 exposes `messageId`/`references` as values derived from `header:*:asMessageIds`.
+/// These are *parsed* message-id tokens (typically without surrounding angle brackets).
+///
+/// To avoid RFC 5322 formatting pitfalls, we set reply threading headers using the JMAP parsed
+/// header forms:
+/// - `header:In-Reply-To:asMessageIds` (String[])
+/// - `header:References:asMessageIds` (String[])
+///
+/// This is more portable across servers (including Fastmail) than writing raw header text.
+fn build_reply_headers(
+    original: &jmap_client::email::Email,
+) -> Result<Vec<(jmap_client::email::Header, jmap_client::email::HeaderValue)>, XinErrorOut> {
+    use jmap_client::email::{Header, HeaderValue};
+
+    let (orig_msg_id, refs_out) = reply_threading_ids(original)?;
 
     Ok(vec![
         (
@@ -411,29 +421,98 @@ fn find_drafts_mailbox_id(
     Err(XinErrorOut::config("drafts mailbox not found".to_string()))
 }
 
+/// Fastmail models a catch-all sending identity with the address `*@domain`.
+/// Returns the domain for such an identity address.
+fn wildcard_identity_domain(email: &str) -> Option<&str> {
+    email.strip_prefix("*@").filter(|d| !d.is_empty())
+}
+
+fn is_wildcard_identity(identity: &jmap_client::identity::Identity) -> bool {
+    identity
+        .email()
+        .and_then(wildcard_identity_domain)
+        .is_some()
+}
+
+/// Whether `address` is a concrete address on `domain` (case-insensitive), so it may be sent
+/// through a `*@domain` wildcard identity.
+fn address_matches_wildcard(address: &str, domain: &str) -> bool {
+    let Some((local, addr_domain)) = address.rsplit_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !local.contains('*')
+        && !address.chars().any(char::is_whitespace)
+        && addr_domain.eq_ignore_ascii_case(domain)
+}
+
+fn wildcard_identity_error(selector: &str, domain: &str) -> XinErrorOut {
+    XinErrorOut::usage(format!(
+        "identity {selector} is a wildcard identity (*@{domain}); pass the concrete sender address instead, e.g. --identity name@{domain}"
+    ))
+}
+
+/// Resolves the sending identity and the `From` address to use with it.
+///
+/// Selection order for `--identity`: identity id, exact identity email, then a wildcard
+/// identity (`*@domain`) whose domain matches the given address. A wildcard identity can only be
+/// used with a concrete address, because its own email is not a valid `From`.
+/// Without `--identity`, the first non-wildcard identity is used.
 fn resolve_identity(
     identities: &[jmap_client::identity::Identity],
     selector: Option<&str>,
 ) -> Result<(String, Option<String>, String), XinErrorOut> {
-    let idt = match selector {
-        None => identities
-            .first()
-            .ok_or_else(|| XinErrorOut::config("no identities available".to_string()))?,
+    let (idt, from_email) = match selector {
+        None => {
+            let idt = identities
+                .iter()
+                .find(|i| !is_wildcard_identity(i))
+                .or_else(|| identities.first())
+                .ok_or_else(|| XinErrorOut::config("no identities available".to_string()))?;
+            if let Some(domain) = idt.email().and_then(wildcard_identity_domain) {
+                return Err(XinErrorOut::usage(format!(
+                    "only wildcard identities (*@{domain}) are available; pass the sender address with --identity, e.g. --identity name@{domain}"
+                )));
+            }
+            (idt, None)
+        }
         Some(sel) => {
             let sel_lower = sel.to_lowercase();
-            identities
+            let direct = identities
                 .iter()
                 .find(|i| i.id().map(|id| id == sel).unwrap_or(false))
                 .or_else(|| {
-                    identities
+                    identities.iter().find(|i| {
+                        i.email()
+                            .map(|e| e.to_lowercase() == sel_lower)
+                            .unwrap_or(false)
+                    })
+                });
+
+            match direct {
+                Some(idt) => {
+                    if let Some(domain) = idt.email().and_then(wildcard_identity_domain) {
+                        return Err(wildcard_identity_error(sel, domain));
+                    }
+                    (idt, None)
+                }
+                None => {
+                    let idt = identities
                         .iter()
-                        .find(|i| i.email().map(|e| e.to_lowercase() == sel_lower).unwrap_or(false))
-                })
-                .ok_or_else(|| {
-                    XinErrorOut::usage(format!(
-                        "unknown identity: {sel} (use `xin identities list` to see available identities)"
-                    ))
-                })?
+                        .find(|i| {
+                            i.email()
+                                .and_then(wildcard_identity_domain)
+                                .map(|domain| address_matches_wildcard(sel, domain))
+                                .unwrap_or(false)
+                        })
+                        .ok_or_else(|| {
+                            XinErrorOut::usage(format!(
+                                "unknown identity: {sel} (use `xin identities list` to see available identities)"
+                            ))
+                        })?;
+                    (idt, Some(sel.to_string()))
+                }
+            }
         }
     };
 
@@ -442,10 +521,13 @@ fn resolve_identity(
         .map(|id| id.to_string())
         .ok_or_else(|| XinErrorOut::config("identity missing id".to_string()))?;
 
-    let from_email = idt
-        .email()
-        .map(|email| email.to_string())
-        .ok_or_else(|| XinErrorOut::config("identity missing email".to_string()))?;
+    let from_email = match from_email {
+        Some(email) => email,
+        None => idt
+            .email()
+            .map(|email| email.to_string())
+            .ok_or_else(|| XinErrorOut::config("identity missing email".to_string()))?,
+    };
 
     let from_name = idt.name().map(|n| n.to_string());
 
@@ -476,6 +558,64 @@ fn guess_content_type(path: &str) -> Option<&'static str> {
         "png" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),
         _ => None,
+    }
+}
+
+/// Validates attachment paths without reading or uploading them (for `--dry-run`).
+fn preview_attachments(paths: &[String]) -> Result<Vec<Value>, XinErrorOut> {
+    paths
+        .iter()
+        .map(|p| {
+            let meta = fs::metadata(p)
+                .map_err(|e| XinErrorOut::usage(format!("failed to read attachment {p}: {e}")))?;
+            if !meta.is_file() {
+                return Err(XinErrorOut::usage(format!("attachment is not a file: {p}")));
+            }
+            Ok(json!({
+                "path": p,
+                "name": infer_filename(p),
+                "type": guess_content_type(p).unwrap_or("application/octet-stream"),
+                "size": meta.len(),
+            }))
+        })
+        .collect()
+}
+
+/// The message `send`/`reply` would create, reported by `--dry-run` instead of sending.
+struct OutgoingPreview<'a> {
+    identity_id: &'a str,
+    from_name: Option<&'a str>,
+    from_email: &'a str,
+    to: &'a [String],
+    cc: &'a [String],
+    bcc: &'a [String],
+    subject: &'a str,
+    text: Option<&'a str>,
+    html: Option<&'a str>,
+    threading: Option<(&'a str, &'a [String])>,
+}
+
+impl OutgoingPreview<'_> {
+    fn to_json(&self, attachments: Vec<Value>) -> Value {
+        let mut email = json!({
+            "from": {"name": self.from_name, "email": self.from_email},
+            "to": self.to,
+            "cc": self.cc,
+            "bcc": self.bcc,
+            "subject": self.subject,
+            "text": self.text,
+            "bodyHtml": self.html,
+        });
+        if let Some((in_reply_to, references)) = self.threading {
+            email["inReplyTo"] = json!([in_reply_to]);
+            email["references"] = json!(references);
+        }
+        json!({
+            "dryRun": true,
+            "identityId": self.identity_id,
+            "email": email,
+            "attachments": attachments,
+        })
     }
 }
 
@@ -563,7 +703,7 @@ pub async fn identities_get(account: Option<String>, args: &IdentitiesGetArgs) -
     )
 }
 
-pub async fn send(account: Option<String>, args: &SendArgs) -> Envelope<Value> {
+pub async fn send(account: Option<String>, args: &SendArgs, dry_run: bool) -> Envelope<Value> {
     let backend = match Backend::connect(account.as_deref()).await {
         Ok(b) => b,
         Err(e) => return Envelope::err("send", account, e),
@@ -617,6 +757,31 @@ pub async fn send(account: Option<String>, args: &SendArgs) -> Envelope<Value> {
             XinErrorOut::usage(
                 "missing message content: provide --text, --body-html, or --attach".to_string(),
             ),
+        );
+    }
+
+    if dry_run {
+        let attachments = match preview_attachments(&args.attach) {
+            Ok(v) => v,
+            Err(e) => return Envelope::err("send", account, e),
+        };
+        let preview = OutgoingPreview {
+            identity_id: &identity_id,
+            from_name: from_name.as_deref(),
+            from_email: &from_email,
+            to: &to,
+            cc: &cc,
+            bcc: &args.bcc,
+            subject: &args.subject,
+            text: text.as_deref(),
+            html: html.as_deref(),
+            threading: None,
+        };
+        return Envelope::ok(
+            "send",
+            account,
+            preview.to_json(attachments),
+            Meta::default(),
         );
     }
 
@@ -680,13 +845,14 @@ pub async fn send(account: Option<String>, args: &SendArgs) -> Envelope<Value> {
             "id": submission.id(),
             "sendAt": to_rfc3339(submission.send_at())
         },
-        "uploaded": uploaded_out
+        "uploaded": uploaded_out,
+        "dryRun": false
     });
 
     Envelope::ok("send", account, data, Meta::default())
 }
 
-pub async fn reply(account: Option<String>, args: &ReplyArgs) -> Envelope<Value> {
+pub async fn reply(account: Option<String>, args: &ReplyArgs, dry_run: bool) -> Envelope<Value> {
     let backend = match Backend::connect(account.as_deref()).await {
         Ok(b) => b,
         Err(e) => return Envelope::err("reply", account, e),
@@ -795,6 +961,35 @@ pub async fn reply(account: Option<String>, args: &ReplyArgs) -> Envelope<Value>
     // Merge explicit BCC.
     let bcc = args.bcc.clone();
 
+    if dry_run {
+        let attachments = match preview_attachments(&args.attach) {
+            Ok(v) => v,
+            Err(e) => return Envelope::err("reply", account, e),
+        };
+        let (in_reply_to, references) = match reply_threading_ids(&original) {
+            Ok(v) => v,
+            Err(e) => return Envelope::err("reply", account, e),
+        };
+        let preview = OutgoingPreview {
+            identity_id: &identity_id,
+            from_name: from_name.as_deref(),
+            from_email: &from_email,
+            to: &to,
+            cc: &cc,
+            bcc: &bcc,
+            subject: &subject,
+            text: text.as_deref(),
+            html: html.as_deref(),
+            threading: Some((&in_reply_to, &references)),
+        };
+        return Envelope::ok(
+            "reply",
+            account,
+            preview.to_json(attachments),
+            Meta::default(),
+        );
+    }
+
     let uploaded = match upload_attachments(&backend, &args.attach).await {
         Ok(v) => v,
         Err(e) => return Envelope::err("reply", account, e),
@@ -892,7 +1087,8 @@ pub async fn reply(account: Option<String>, args: &ReplyArgs) -> Envelope<Value>
             "id": submission.id(),
             "sendAt": to_rfc3339(submission.send_at())
         },
-        "uploaded": uploaded_out
+        "uploaded": uploaded_out,
+        "dryRun": false
     });
 
     Envelope::ok("reply", account, data, Meta::default())
@@ -1532,7 +1728,11 @@ pub async fn drafts_rewrite(
     )
 }
 
-pub async fn drafts_send(account: Option<String>, args: &DraftsSendArgs) -> Envelope<Value> {
+pub async fn drafts_send(
+    account: Option<String>,
+    args: &DraftsSendArgs,
+    dry_run: bool,
+) -> Envelope<Value> {
     let command_name = "drafts.send";
 
     let backend = match Backend::connect(account.as_deref()).await {
@@ -1550,6 +1750,58 @@ pub async fn drafts_send(account: Option<String>, args: &DraftsSendArgs) -> Enve
             Ok(v) => v,
             Err(e) => return Envelope::err(command_name, account, e),
         };
+
+    if dry_run {
+        let draft = match backend
+            .get_email(
+                &args.draft_email_id,
+                Some(vec![
+                    jmap_client::email::Property::Id,
+                    jmap_client::email::Property::ThreadId,
+                    jmap_client::email::Property::From,
+                    jmap_client::email::Property::To,
+                    jmap_client::email::Property::Cc,
+                    jmap_client::email::Property::Bcc,
+                    jmap_client::email::Property::Subject,
+                ]),
+            )
+            .await
+        {
+            Ok(Some(d)) => d,
+            Ok(None) => {
+                return Envelope::err(
+                    command_name,
+                    account,
+                    XinErrorOut::usage(format!("draft not found: {}", args.draft_email_id)),
+                );
+            }
+            Err(e) => return Envelope::err(command_name, account, e),
+        };
+        let addrs = |list: Option<&[jmap_client::email::EmailAddress]>| -> Vec<String> {
+            list.unwrap_or_default()
+                .iter()
+                .map(|a| a.email().to_string())
+                .collect()
+        };
+        return Envelope::ok(
+            command_name,
+            account,
+            json!({
+                "dryRun": true,
+                "identityId": identity_id,
+                "draft": {
+                    "emailId": args.draft_email_id,
+                    "threadId": draft.thread_id(),
+                    "from": addrs(draft.from()),
+                    "to": addrs(draft.to()),
+                    "cc": addrs(draft.cc()),
+                    "bcc": addrs(draft.bcc()),
+                    "subject": draft.subject(),
+                }
+            }),
+            Meta::default(),
+        );
+    }
 
     let submission = match backend
         .submit_email(&args.draft_email_id, &identity_id)
@@ -1577,7 +1829,8 @@ pub async fn drafts_send(account: Option<String>, args: &DraftsSendArgs) -> Enve
         account,
         json!({
             "draft": { "emailId": args.draft_email_id, "threadId": thread_id },
-            "submission": { "id": submission.id(), "sendAt": to_rfc3339(submission.send_at()) }
+            "submission": { "id": submission.id(), "sendAt": to_rfc3339(submission.send_at()) },
+            "dryRun": false
         }),
         Meta::default(),
     )

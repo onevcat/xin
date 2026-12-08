@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `send`, `reply`, `drafts send` and `drafts create`/`rewrite` can send from an address covered by a wildcard identity (`*@domain`, e.g. a Fastmail catch-all): `--identity name@domain` now selects that identity and uses `name@domain` as `From`, instead of failing or writing `*@domain` into `From`. Selecting the wildcard identity itself is rejected with guidance, and the default identity skips wildcard identities.
+- Global `--dry-run` was ignored by `send`, `reply` and `drafts send`, which sent the email. They now return the message they would send and create nothing. Other mutating commands without dry-run support reject the flag instead of applying changes.
+
 ## [0.1.3] - 2026-02-17
 
 

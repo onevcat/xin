@@ -78,6 +78,16 @@ Always use `--dry-run` first for destructive commands:
 xin batch modify <emailId> --remove inbox --add archive --dry-run
 ```
 
+`send`, `reply` and `drafts send` also accept `--dry-run`: they return the message they would send (from, recipients, subject, body, threading) and send nothing. Commands without dry-run support reject the flag rather than run.
+
+```bash
+xin reply <emailId> --text @/tmp/body.txt --dry-run
+```
+
+### Sending Identity
+
+`--identity` takes an identity id or email. For a wildcard identity (`*@example.com`, e.g. a Fastmail catch-all), pass the concrete address to send from, such as `--identity support@example.com`; it becomes the `From` address. Passing `*@example.com` itself is rejected.
+
 ### File-based Input
 
 For long content, read from file using `@/path`:

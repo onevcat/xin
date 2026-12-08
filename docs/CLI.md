@@ -52,7 +52,7 @@ If you need stable parsing, use `--json`.
 - Safety:
   - `--force`: skip confirmations for destructive commands
   - `--no-input`: never prompt; fail instead
-  - `--dry-run`: show intended changes without applying (**PLUS**, recommended for modify/archive/trash)
+  - `--dry-run`: show intended changes without applying (**PLUS**, recommended for modify/archive/trash and before `send`/`reply`/`drafts send`). Mutating commands that do not implement it (`labels`/`mailboxes` create/rename/delete/modify, `drafts` create/update/rewrite/delete/destroy, `config init`/`set-default`, `auth set-token`) reject the flag with `xinUsageError` instead of applying changes.
 - Input convenience (PLUS):
   - flags that accept JSON (e.g. `--filter-json`) also accept `@/path/to/file.json` to read JSON from file.
 - Account selection:
@@ -566,8 +566,10 @@ Body input:
 Behavior (v0):
 - Resolves the Drafts mailbox id (role=`drafts`).
 - Resolves the sending Identity:
-  - if `--identity` is provided, matches by Identity id or email.
-  - otherwise uses the first Identity returned by `Identity/get`.
+  - if `--identity` is provided, matches by Identity id, then Identity email, then a wildcard Identity (`*@domain`, e.g. a Fastmail catch-all) whose domain matches the given address. With a wildcard Identity, the given address is used as `From`.
+  - a wildcard Identity cannot be selected by its id or by `*@domain` itself, since that is not a valid `From`; pass the concrete address instead.
+  - otherwise uses the first non-wildcard Identity returned by `Identity/get`.
+- With global `--dry-run`: performs only reads (and checks `--attach` files exist), then returns the message it would send (SCHEMA.md §7.2). No upload, draft, or submission is created.
 - Uploads each `--attach` via `uploadUrl` (RFC 8620 §6.1) to obtain `blobId`.
 - Creates a draft via `Email/set` with a deterministic `bodyStructure`:
   - text+html → `multipart/alternative`
@@ -592,7 +594,7 @@ Behavior (v0):
   - If `--to` is not provided, reply to original `Reply-To` (preferred) or `From`.
   - If `--reply-all` is set, include original `To` + `Cc` into `Cc` (excluding the sending identity).
 - If `--subject` is not provided, xin uses `Re: <original subject>`.
-- Body/attachments follow the same rules as `xin send`.
+- Body/attachments, identity selection and `--dry-run` follow the same rules as `xin send`.
 
 ### 4.3 `xin drafts list|get|create|update|delete|send`
 **gog analog:** `gog gmail drafts ...`
@@ -637,6 +639,7 @@ Drafts are emails in the Drafts mailbox.
 
 #### `xin drafts send <draftEmailId> [--identity <id|email>]` (v0)
 - Creates an `EmailSubmission` referencing the existing draft.
+- With global `--dry-run`: resolves the identity and reads the draft, but creates no submission.
 
 ---
 

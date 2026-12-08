@@ -548,7 +548,7 @@ pub struct SendArgs {
     #[arg(long = "attach")]
     pub attach: Vec<String>,
 
-    /// Identity to send as (id or email).
+    /// Identity to send as: id, email, or an address covered by a wildcard (*@domain) identity.
     #[arg(long)]
     pub identity: Option<String>,
 }
@@ -593,7 +593,7 @@ pub struct ReplyArgs {
     #[arg(long = "attach")]
     pub attach: Vec<String>,
 
-    /// Identity to send as (id or email).
+    /// Identity to send as: id, email, or an address covered by a wildcard (*@domain) identity.
     #[arg(long)]
     pub identity: Option<String>,
 }
