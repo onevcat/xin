@@ -1,4 +1,5 @@
 use crate::cli::*;
+use crate::error::XinErrorOut;
 use crate::output::Envelope;
 
 mod auth_cmd;
@@ -12,8 +13,57 @@ mod send;
 mod url;
 mod watch;
 
+/// Mutating commands that do not implement `--dry-run`. They must refuse the flag rather than
+/// silently apply their changes.
+fn dry_run_unsupported(command: &Command) -> Option<&'static str> {
+    let labels = |sub: &LabelsCommand, mailboxes: bool| -> Option<&'static str> {
+        let (label_name, mailbox_name) = match sub {
+            LabelsCommand::Create(_) => ("labels.create", "mailboxes.create"),
+            LabelsCommand::Rename(_) => ("labels.rename", "mailboxes.rename"),
+            LabelsCommand::Delete(_) => ("labels.delete", "mailboxes.delete"),
+            LabelsCommand::Modify(_) => ("labels.modify", "mailboxes.modify"),
+            LabelsCommand::List(_) | LabelsCommand::Get(_) => return None,
+        };
+        Some(if mailboxes { mailbox_name } else { label_name })
+    };
+
+    match command {
+        Command::Labels { command: sub } => labels(sub, false),
+        Command::Mailboxes { command: sub } => labels(sub, true),
+        Command::Drafts { command: sub } => match sub {
+            DraftsCommand::Create(_) => Some("drafts.create"),
+            DraftsCommand::Update(_) => Some("drafts.update"),
+            DraftsCommand::Rewrite(_) => Some("drafts.rewrite"),
+            DraftsCommand::Delete(_) => Some("drafts.delete"),
+            DraftsCommand::Destroy(_) => Some("drafts.destroy"),
+            DraftsCommand::List(_) | DraftsCommand::Get(_) | DraftsCommand::Send(_) => None,
+        },
+        Command::Config { command: sub } => match sub {
+            ConfigCommand::Init => Some("config.init"),
+            ConfigCommand::SetDefault(_) => Some("config.set_default"),
+            ConfigCommand::List | ConfigCommand::Show(_) => None,
+        },
+        Command::Auth {
+            command: AuthCommand::SetToken(_),
+        } => Some("auth.set_token"),
+        _ => None,
+    }
+}
+
 pub async fn dispatch(cli: &Cli) -> Envelope<serde_json::Value> {
     let account = cli.account.clone();
+
+    if cli.dry_run {
+        if let Some(name) = dry_run_unsupported(&cli.command) {
+            return Envelope::err(
+                name,
+                account,
+                XinErrorOut::usage(format!(
+                    "--dry-run is not supported by {name}; nothing was changed"
+                )),
+            );
+        }
+    }
 
     match &cli.command {
         Command::Search(args) => read::search("search", account.clone(), args).await,
@@ -107,8 +157,8 @@ pub async fn dispatch(cli: &Cli) -> Envelope<serde_json::Value> {
             command: IdentitiesCommand::Get(args),
         } => send::identities_get(account.clone(), args).await,
 
-        Command::Send(args) => send::send(account.clone(), args).await,
-        Command::Reply(args) => send::reply(account.clone(), args).await,
+        Command::Send(args) => send::send(account.clone(), args, cli.dry_run).await,
+        Command::Reply(args) => send::reply(account.clone(), args, cli.dry_run).await,
 
         Command::Drafts { command: sub } => match sub {
             DraftsCommand::List(args) => send::drafts_list(account.clone(), args).await,
@@ -122,7 +172,9 @@ pub async fn dispatch(cli: &Cli) -> Envelope<serde_json::Value> {
             DraftsCommand::Destroy(args) => {
                 send::drafts_destroy(account.clone(), args, cli.force).await
             }
-            DraftsCommand::Send(args) => send::drafts_send(account.clone(), args).await,
+            DraftsCommand::Send(args) => {
+                send::drafts_send(account.clone(), args, cli.dry_run).await
+            }
         },
 
         Command::History(args) => history::history(account.clone(), args).await,

@@ -24,7 +24,7 @@ Options:
       --bcc <BCC>              
       --attach <ATTACH>        Add attachment(s) by local file path
       --verbose                Verbose logging
-      --identity <IDENTITY>    Identity to send as (id or email)
+      --identity <IDENTITY>    Identity to send as: id, email, or an address covered by a wildcard (*@domain) identity
   -h, --help                   Print help
 
 Examples:

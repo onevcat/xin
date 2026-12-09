@@ -404,7 +404,30 @@ For thread-level operations (`xin thread ...`), include:
 {
   "draft": { "emailId": "M...", "threadId": "T..." },
   "submission": { "id": "S...", "sendAt": null },
-  "uploaded": [ { "blobId": "B...", "type": "...", "size": 123 } ]
+  "uploaded": [ { "blobId": "B...", "type": "...", "size": 123 } ],
+  "dryRun": false
+}
+```
+
+With global `--dry-run`, `send` and `reply` create nothing and return the message they would send.
+`inReplyTo` and `references` are present for `reply` only:
+
+```json
+{
+  "dryRun": true,
+  "identityId": "I...",
+  "email": {
+    "from": { "name": "...", "email": "me@example.com" },
+    "to": ["bob@example.com"],
+    "cc": [],
+    "bcc": [],
+    "subject": "Re: ...",
+    "text": "...",
+    "bodyHtml": null,
+    "inReplyTo": ["orig@example.com"],
+    "references": ["r0@example.com", "orig@example.com"]
+  },
+  "attachments": [ { "path": "./a.pdf", "name": "a.pdf", "type": "application/pdf", "size": 123 } ]
 }
 ```
 
@@ -433,7 +456,13 @@ All `xin drafts ...` commands use the same envelope; their `data` shapes are:
 - `drafts send`:
 
 ```json
-{ "draft": { "emailId": "M...", "threadId": "T..." }, "submission": { "id": "S...", "sendAt": null } }
+{ "draft": { "emailId": "M...", "threadId": "T..." }, "submission": { "id": "S...", "sendAt": null }, "dryRun": false }
+```
+
+  With global `--dry-run` (no submission is created):
+
+```json
+{ "dryRun": true, "identityId": "I...", "draft": { "emailId": "M...", "threadId": "T...", "from": ["me@example.com"], "to": ["bob@example.com"], "cc": [], "bcc": [], "subject": "..." } }
 ```
 
 - `drafts update` (metadata-only):
