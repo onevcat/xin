@@ -15,6 +15,9 @@ mod watch;
 
 /// Mutating commands that do not implement `--dry-run`. They must refuse the flag rather than
 /// silently apply their changes.
+///
+/// The matches list every command and subcommand without a wildcard, so a new command does not
+/// compile until it is classified here.
 fn dry_run_unsupported(command: &Command) -> Option<&'static str> {
     let labels = |sub: &LabelsCommand, mailboxes: bool| -> Option<&'static str> {
         let (label_name, mailbox_name) = match sub {
@@ -36,17 +39,55 @@ fn dry_run_unsupported(command: &Command) -> Option<&'static str> {
             DraftsCommand::Rewrite(_) => Some("drafts.rewrite"),
             DraftsCommand::Delete(_) => Some("drafts.delete"),
             DraftsCommand::Destroy(_) => Some("drafts.destroy"),
-            DraftsCommand::List(_) | DraftsCommand::Get(_) | DraftsCommand::Send(_) => None,
+            DraftsCommand::List(_) | DraftsCommand::Get(_) => None,
+            DraftsCommand::Send(_) => None, // supports --dry-run
         },
         Command::Config { command: sub } => match sub {
             ConfigCommand::Init => Some("config.init"),
             ConfigCommand::SetDefault(_) => Some("config.set_default"),
             ConfigCommand::List | ConfigCommand::Show(_) => None,
         },
-        Command::Auth {
-            command: AuthCommand::SetToken(_),
-        } => Some("auth.set_token"),
-        _ => None,
+        Command::Auth { command: sub } => match sub {
+            AuthCommand::SetToken(_) => Some("auth.set_token"),
+        },
+
+        // Read only.
+        Command::Search(_)
+        | Command::Get(_)
+        | Command::Attachment(_)
+        | Command::Url(_)
+        | Command::History(_)
+        | Command::Watch(_) => None,
+        Command::Messages { command: sub } => match sub {
+            MessagesCommand::Search(_) => None,
+        },
+        Command::Identities { command: sub } => match sub {
+            IdentitiesCommand::List | IdentitiesCommand::Get(_) => None,
+        },
+
+        // Support --dry-run.
+        Command::Archive(_)
+        | Command::Read(_)
+        | Command::Unread(_)
+        | Command::Trash(_)
+        | Command::Send(_)
+        | Command::Reply(_) => None,
+        Command::Thread { command: sub } => match sub {
+            ThreadCommand::Get(_) | ThreadCommand::Attachments(_) => None, // read only
+            ThreadCommand::Modify(_)
+            | ThreadCommand::Archive(_)
+            | ThreadCommand::Read(_)
+            | ThreadCommand::Unread(_)
+            | ThreadCommand::Trash(_)
+            | ThreadCommand::Delete(_) => None,
+        },
+        Command::Batch { command: sub } => match sub {
+            BatchCommand::Modify(_) | BatchCommand::Delete(_) => None,
+        },
+        Command::Inbox { command: sub } => match sub {
+            InboxCommand::Next(_) => None, // read only
+            InboxCommand::Do(_) => None,
+        },
     }
 }
 
