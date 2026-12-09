@@ -301,6 +301,17 @@ fn find_drafts_mailbox_id(
     Err(XinErrorOut::config("drafts mailbox not found".to_string()))
 }
 
+/// The Drafts → Sent move for a submitted email. Without a Sent mailbox the
+/// email stays where it is: removing it from Drafts alone could leave it in no
+/// mailbox, which servers reject.
+fn sent_mailboxes<'a>(
+    drafts: &'a str,
+    sent: Option<&'a str>,
+) -> Option<crate::backend::SentMailboxes<'a>> {
+    sent.filter(|sent| *sent != drafts)
+        .map(|sent| crate::backend::SentMailboxes { drafts, sent })
+}
+
 /// Fastmail models a catch-all sending identity with the address `*@domain`.
 /// Returns the domain for such an identity address.
 fn wildcard_identity_domain(email: &str) -> Option<&str> {
@@ -700,7 +711,12 @@ pub async fn send(account: Option<String>, args: &SendArgs, dry_run: bool) -> En
         }
     };
 
-    let submission = match backend.submit_email(&email_id, &identity_id).await {
+    let sent_id = resolve_mailbox_id("sent", &mailboxes);
+    let sent_mailboxes = sent_mailboxes(&drafts_id, sent_id.as_deref());
+    let submission = match backend
+        .submit_email(&email_id, &identity_id, sent_mailboxes)
+        .await
+    {
         Ok(s) => s,
         Err(e) => return Envelope::err("send", account, e),
     };
@@ -903,7 +919,12 @@ pub async fn reply(account: Option<String>, args: &ReplyArgs, dry_run: bool) -> 
         }
     };
 
-    let submission = match backend.submit_email(&email_id, &identity_id).await {
+    let sent_id = resolve_mailbox_id("sent", &mailboxes);
+    let sent_mailboxes = sent_mailboxes(&drafts_id, sent_id.as_deref());
+    let submission = match backend
+        .submit_email(&email_id, &identity_id, sent_mailboxes)
+        .await
+    {
         Ok(s) => s,
         Err(e) => return Envelope::err("reply", account, e),
     };
@@ -1644,8 +1665,17 @@ pub async fn drafts_send(
         );
     }
 
+    let mailboxes = match backend.list_mailboxes().await {
+        Ok(m) => m,
+        Err(e) => return Envelope::err(command_name, account, e),
+    };
+    let drafts_id = find_drafts_mailbox_id(&mailboxes).ok();
+    let sent_id = resolve_mailbox_id("sent", &mailboxes);
+    let sent_mailboxes = drafts_id
+        .as_deref()
+        .and_then(|drafts| sent_mailboxes(drafts, sent_id.as_deref()));
     let submission = match backend
-        .submit_email(&args.draft_email_id, &identity_id)
+        .submit_email(&args.draft_email_id, &identity_id, sent_mailboxes)
         .await
     {
         Ok(s) => s,

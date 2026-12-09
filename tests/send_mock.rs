@@ -68,6 +68,10 @@ async fn send_text_works_against_mock_jmap() {
                     "id": "mb1",
                     "name": "Drafts",
                     "role": "drafts"
+                }, {
+                    "id": "mbSent",
+                    "name": "Sent",
+                    "role": "sent"
                 }],
                 "notFound": []
             }, "m0"]
@@ -135,6 +139,12 @@ async fn send_text_works_against_mock_jmap() {
                 "created": {
                     "c0": { "id": "s1", "emailId": "m1" }
                 }
+            }, "s0"],
+            ["Email/set", {
+                "accountId": "A",
+                "oldState": "s",
+                "newState": "s2",
+                "updated": { "m1": null }
             }, "s0"]
         ]
     });
@@ -185,8 +195,16 @@ async fn send_text_works_against_mock_jmap() {
             .and_then(|x| x.as_str()),
         Some("s1")
     );
-}
 
+    assert_eq!(
+        submission_on_success_update(&server).await,
+        json!({
+            "keywords/$draft": null,
+            "mailboxIds/mb1": null,
+            "mailboxIds/mbSent": true
+        })
+    );
+}
 #[tokio::test]
 async fn send_reply_infers_recipients_and_sets_threading_headers() {
     let server = MockServer::start().await;
@@ -207,6 +225,10 @@ async fn send_reply_infers_recipients_and_sets_threading_headers() {
                     "id": "mb1",
                     "name": "Drafts",
                     "role": "drafts"
+                }, {
+                    "id": "mbSent",
+                    "name": "Sent",
+                    "role": "sent"
                 }],
                 "notFound": []
             }, "m0"]
@@ -366,6 +388,12 @@ async fn send_reply_infers_recipients_and_sets_threading_headers() {
                 "created": {
                     "c0": { "id": "s1", "emailId": "m1" }
                 }
+            }, "s0"],
+            ["Email/set", {
+                "accountId": "A",
+                "oldState": "s",
+                "newState": "s2",
+                "updated": { "m1": null }
             }, "s0"]
         ]
     });
@@ -399,8 +427,16 @@ async fn send_reply_infers_recipients_and_sets_threading_headers() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-}
 
+    assert_eq!(
+        submission_on_success_update(&server).await,
+        json!({
+            "keywords/$draft": null,
+            "mailboxIds/mb1": null,
+            "mailboxIds/mbSent": true
+        })
+    );
+}
 #[tokio::test]
 async fn send_unknown_identity_is_rejected_before_any_side_effects() {
     let server = MockServer::start().await;
@@ -623,6 +659,12 @@ async fn send_html_and_attachment_uploads_and_sets_body_structure() {
                 "created": {
                     "c0": { "id": "s1", "emailId": "m1" }
                 }
+            }, "s0"],
+            ["Email/set", {
+                "accountId": "A",
+                "oldState": "s",
+                "newState": "s2",
+                "updated": { "m1": null }
             }, "s0"]
         ]
     });
@@ -681,4 +723,28 @@ async fn send_html_and_attachment_uploads_and_sets_body_structure() {
             .map(|a| a.len()),
         Some(1)
     );
+
+    // Without a Sent mailbox, only the draft keyword goes away.
+    assert_eq!(
+        submission_on_success_update(&server).await,
+        json!({ "keywords/$draft": null })
+    );
+}
+
+/// The `onSuccessUpdateEmail` patch that xin sent with its EmailSubmission/set call.
+async fn submission_on_success_update(server: &MockServer) -> serde_json::Value {
+    let requests = server.received_requests().await.expect("recorded requests");
+    let call = requests
+        .iter()
+        .filter_map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).ok())
+        .flat_map(|b| b["methodCalls"].as_array().cloned().unwrap_or_default())
+        .find(|c| c[0] == "EmailSubmission/set")
+        .expect("EmailSubmission/set call");
+    let args = &call[1];
+    let create_id = args["create"]
+        .as_object()
+        .and_then(|c| c.keys().next())
+        .expect("submission create id")
+        .clone();
+    args["onSuccessUpdateEmail"][format!("#{create_id}")].clone()
 }
