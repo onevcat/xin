@@ -8,7 +8,7 @@ allowed-tools: Bash(xin:*)
 
 Agent-first JMAP CLI for Fastmail email management.
 
-Generated from xin CLI v0.1.3
+Generated from xin CLI v0.1.4
 
 ## Prerequisites
 
