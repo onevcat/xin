@@ -324,7 +324,10 @@ fn parse_date(value: &str, label: &str) -> Result<String, XinErrorOut> {
     }
 
     chrono::DateTime::parse_from_rfc3339(value)
-        .map(|dt| dt.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Secs, true))
+        .map(|dt| {
+            dt.with_timezone(&Utc)
+                .to_rfc3339_opts(SecondsFormat::Secs, true)
+        })
         .map_err(|e| XinErrorOut::usage(format!("invalid {label} date: {e}")))
 }
 
@@ -412,7 +415,10 @@ mod date_tests {
     // RFC 8620 UTCDate requires a "Z" suffix; Fastmail rejects "+00:00".
     #[test]
     fn dates_serialize_as_utc_z() {
-        assert_eq!(parse_date("2026-10-01", "after").unwrap(), "2026-10-01T00:00:00Z");
+        assert_eq!(
+            parse_date("2026-10-01", "after").unwrap(),
+            "2026-10-01T00:00:00Z"
+        );
         assert_eq!(
             parse_date("2026-10-01T12:30:00+02:00", "before").unwrap(),
             "2026-10-01T10:30:00Z"

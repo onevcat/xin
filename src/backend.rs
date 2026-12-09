@@ -1120,22 +1120,64 @@ impl Backend {
             })
     }
 
+    /// Submits `email_id` for delivery. When the submission succeeds, the server
+    /// also clears the `$draft` keyword and, with `sent_mailboxes`, moves the email
+    /// from Drafts to Sent (RFC 8621 onSuccessUpdateEmail). Without that, the sent
+    /// copy stays in Drafts.
     pub async fn submit_email(
         &self,
         email_id: &str,
         identity_id: &str,
+        sent_mailboxes: Option<SentMailboxes<'_>>,
     ) -> Result<jmap_client::email_submission::EmailSubmission, XinErrorOut> {
-        self.j
-            .client()
-            .email_submission_create(email_id.to_string(), identity_id.to_string())
+        let err = |message: String| XinErrorOut {
+            kind: "jmapRequestError".to_string(),
+            message,
+            http: None,
+            jmap: None,
+        };
+
+        let mut request = self.j.client().build();
+        let set = request.set_email_submission();
+        let create_id = set
+            .create()
+            .email_id(email_id)
+            .identity_id(identity_id)
+            .create_id()
+            .ok_or_else(|| err("EmailSubmission/set: missing create id".to_string()))?;
+        let update = set.arguments().on_success_update_email(&create_id);
+        update.keyword("$draft", false);
+        if let Some(mailboxes) = sent_mailboxes {
+            update.mailbox_id(mailboxes.drafts, false);
+            update.mailbox_id(mailboxes.sent, true);
+        }
+
+        // The server appends an implicit Email/set response after the
+        // EmailSubmission/set one, so `send_single` (which takes the last
+        // response) cannot be used. The first response is the submission, or
+        // its method error.
+        let response = request
+            .send()
             .await
-            .map_err(|e| XinErrorOut {
-                kind: "jmapRequestError".to_string(),
-                message: format!("EmailSubmission/set failed: {e}"),
-                http: None,
-                jmap: None,
-            })
+            .map_err(|e| err(format!("EmailSubmission/set failed: {e}")))?;
+        let mut submission = response
+            .unwrap_method_responses()
+            .into_iter()
+            .next()
+            .ok_or_else(|| err("missing EmailSubmission/set response".to_string()))?
+            .unwrap_set_email_submission()
+            .map_err(|e| err(format!("EmailSubmission/set failed: {e}")))?;
+        submission
+            .created(&create_id)
+            .map_err(|e| err(format!("EmailSubmission/set failed: {e}")))
     }
+}
+
+/// The mailboxes to move a sent email between.
+#[derive(Debug, Clone, Copy)]
+pub struct SentMailboxes<'a> {
+    pub drafts: &'a str,
+    pub sent: &'a str,
 }
 
 fn build_email_body(

@@ -979,6 +979,28 @@ async fn drafts_send_works_against_mock_jmap() {
     let server = MockServer::start().await;
     mount_session(&server).await;
 
+    let mailbox_response = json!({
+        "sessionState": "s",
+        "methodResponses": [
+            ["Mailbox/get", {
+                "accountId": "A",
+                "state": "s",
+                "list": [
+                    { "id": "mb1", "name": "Drafts", "role": "drafts" },
+                    { "id": "mbSent", "name": "Sent", "role": "sent" }
+                ],
+                "notFound": []
+            }, "m0"]
+        ]
+    });
+
+    Mock::given(method("POST"))
+        .and(path("/jmap"))
+        .and(body_string_contains("Mailbox/get"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(mailbox_response))
+        .mount(&server)
+        .await;
+
     let identity_response = json!({
         "sessionState": "s",
         "methodResponses": [
@@ -1012,6 +1034,12 @@ async fn drafts_send_works_against_mock_jmap() {
                 "created": {
                     "c0": { "id": "s1", "emailId": "m1" }
                 }
+            }, "s0"],
+            ["Email/set", {
+                "accountId": "A",
+                "oldState": "s",
+                "newState": "s2",
+                "updated": { "m1": null }
             }, "s0"]
         ]
     });
@@ -1062,8 +1090,16 @@ async fn drafts_send_works_against_mock_jmap() {
             .and_then(|x| x.as_str()),
         Some("s1")
     );
-}
 
+    assert_eq!(
+        submission_on_success_update(&server).await,
+        json!({
+            "keywords/$draft": null,
+            "mailboxIds/mb1": null,
+            "mailboxIds/mbSent": true
+        })
+    );
+}
 #[tokio::test]
 async fn drafts_delete_removes_membership_from_drafts_mailbox() {
     let server = MockServer::start().await;
@@ -1392,4 +1428,22 @@ async fn drafts_create_works_with_drafts_name_fallback_when_role_missing() {
     assert!(output.status.success());
     let v: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
     assert_eq!(v.get("ok").and_then(|v| v.as_bool()), Some(true));
+}
+
+/// The `onSuccessUpdateEmail` patch that xin sent with its EmailSubmission/set call.
+async fn submission_on_success_update(server: &MockServer) -> serde_json::Value {
+    let requests = server.received_requests().await.expect("recorded requests");
+    let call = requests
+        .iter()
+        .filter_map(|r| serde_json::from_slice::<serde_json::Value>(&r.body).ok())
+        .flat_map(|b| b["methodCalls"].as_array().cloned().unwrap_or_default())
+        .find(|c| c[0] == "EmailSubmission/set")
+        .expect("EmailSubmission/set call");
+    let args = &call[1];
+    let create_id = args["create"]
+        .as_object()
+        .and_then(|c| c.keys().next())
+        .expect("submission create id")
+        .clone();
+    args["onSuccessUpdateEmail"][format!("#{create_id}")].clone()
 }
