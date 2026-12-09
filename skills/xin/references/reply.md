@@ -28,7 +28,7 @@ Options:
       --body-html <BODY_HTML>  HTML body. Supports @/path/to/file.html
       --verbose                Verbose logging
       --attach <ATTACH>        Add attachment(s) by local file path
-      --identity <IDENTITY>    Identity to send as (id or email)
+      --identity <IDENTITY>    Identity to send as: id, email, or an address covered by a wildcard (*@domain) identity
   -h, --help                   Print help
 
 Examples:
