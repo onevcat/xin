@@ -146,7 +146,7 @@ if command -v gh >/dev/null 2>&1; then
     NOTES_FILE="$(mktemp)"
 
     # Extract this version's section from CHANGELOG.md
-    perl -0777 -ne 'if(/## \\['"$CHANGELOG_VERSION"'\\] - [^\\n]*\\n(.*?)(?=\\n## \\[|\\z)/s){print $1}' \
+    perl -0777 -ne 'if(/## \['"$CHANGELOG_VERSION"'\] - [^\n]*\n(.*?)(?=\n## \[|\z)/s){print $1}' \
       CHANGELOG.md > "$NOTES_FILE"
 
     if [[ ! -s "$NOTES_FILE" ]]; then
